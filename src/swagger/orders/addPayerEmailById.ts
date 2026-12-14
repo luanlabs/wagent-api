@@ -4,6 +4,7 @@
  *   put:
  *     summary: Add a payer email to a pending order.
  *     tags: [Orders]
+ *     security: []
  *     parameters:
  *       - name: id
  *         in: path
@@ -11,7 +12,8 @@
  *         required: true
  *         schema:
  *           type: string
- *           example: akfdbkghk4434re
+ *           pattern: '^[0-9a-fA-F]{24}$'
+ *           example: "507f1f77bcf86cd799439011"
  *
  *     requestBody:
  *       required: true
@@ -19,15 +21,16 @@
  *         application/json:
  *           schema:
  *             type: object
+ *             required: [email]
  *             properties:
  *               email:
  *                 type: string
- *                 required: true
+ *                 format: email
  *                 example: payer@example.com
  *
  *     responses:
  *       200:
- *         description: Payer email added
+ *         description: Accepted. Only pending orders are updated.
  *         content:
  *           application/json:
  *             schema:

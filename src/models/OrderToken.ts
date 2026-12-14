@@ -8,6 +8,7 @@ export interface IOrderToken {
   token: string;
   amount: string;
   initialAmount: string;
+  rateSource?: string;
 }
 
 const OrderToken = new Schema<IOrderToken>({
@@ -15,6 +16,7 @@ const OrderToken = new Schema<IOrderToken>({
   token: { type: String, required: true, ref: 'Token' },
   amount: { type: String, required: true },
   initialAmount: { type: String, required: true },
+  rateSource: { type: String },
 });
 
 export default model<IOrderToken>('OrderToken', OrderToken);

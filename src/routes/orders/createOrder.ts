@@ -16,38 +16,39 @@ import Token from '../../models/Token';
 import convertUsdToToken from '../../utils/convertUsdToToken';
 import OrderToken from '../../models/OrderToken';
 
+const bodySchema = z.object({
+  products: z
+    .array(
+      z.object({
+        count: uint('count'),
+        amount: z.string(),
+        logo: z.string().optional(),
+        name: z.string({
+          required_error: 'Product name is required',
+          invalid_type_error: 'Product name must be a string',
+        }),
+      }),
+    )
+    .optional(),
+  amount: uint('amount'),
+  currency: z.string().optional(),
+  redirectUrl: z
+    .string({
+      required_error: 'redirectUrl is required',
+      invalid_type_error: 'redirectUrl must be a string',
+    })
+    .url({
+      message: 'redirectUrl must be a valid URL',
+    }),
+});
+
 const createOrderHandler: RequestHandler[] = [
   apiKeyMiddleware,
-  validatorMiddleware({
-    body: z.object({
-      products: z
-        .array(
-          z.object({
-            count: uint('count'),
-            amount: z.string(),
-            logo: z.string().optional(),
-            name: z.string({
-              required_error: 'Product name is required',
-              invalid_type_error: 'Product name must be a string',
-            }),
-          }),
-        )
-        .optional(),
-      amount: uint('amount'),
-      currency: z.string().optional(),
-      redirectUrl: z
-        .string({
-          required_error: 'redirectUrl is required',
-          invalid_type_error: 'redirectUrl must be a string',
-        })
-        .url({
-          message: 'redirectUrl must be a valid URL',
-        }),
-    }),
-  }),
+  validatorMiddleware({ body: bodySchema }),
   async (req, res) => {
     const { PAYMENT_URL } = envs();
-    const { amount, products, currency, redirectUrl } = req.body;
+    const { amount, products, currency, redirectUrl }: z.output<typeof bodySchema> = req.body;
+    const initialAmount = String(amount);
 
     let selectedCurrency = 'usd';
 
@@ -67,7 +68,7 @@ const createOrderHandler: RequestHandler[] = [
       });
     }
 
-    const number = convertCurrencyToUsd(amount, existingCurrency.rate);
+    const number = convertCurrencyToUsd(initialAmount, existingCurrency.rate);
 
     const user = req.user as IUser;
 
@@ -80,7 +81,7 @@ const createOrderHandler: RequestHandler[] = [
     }
 
     const orderObj: IOrder = {
-      initialAmount: amount,
+      initialAmount,
       amount: number,
       redirectUrl,
       user: user._id,

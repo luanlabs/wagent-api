@@ -2,16 +2,8 @@
  * @swagger
  * /orders/:
  *   post:
- *     summary: Creates an order and returns an id (pass either products or amount)
+ *     summary: Create an order and return its ID and payment URL.
  *     tags: [Orders]
- *     parameters:
- *       - name: apiKey
- *         in: headers
- *         description: API key (Required if using tools other than Swagger UI.)
- *         required: false
- *         schema:
- *           type: string
- *           example: abdcdefg1234
  *     security:
  *       - apiKeyAuth: []
  *
@@ -21,24 +13,49 @@
  *         application/json:
  *           schema:
  *             type: object
+ *             required: [amount, redirectUrl]
  *             properties:
  *               products:
- *                 type: object
- *                 required: false
- *                 example: [{
- *                   name: "a product",
- *                   logo: "https://bing.com/1.jpg",
- *                   amount: 123456,
- *                   count: 5
- *                 }]
+ *                 type: array
+ *                 description: Optional line items. They do not change the order total.
+ *                 items:
+ *                   type: object
+ *                   required: [name, amount, count]
+ *                   properties:
+ *                     name:
+ *                       type: string
+ *                     logo:
+ *                       type: string
+ *                     amount:
+ *                       type: string
+ *                     count:
+ *                       oneOf:
+ *                         - type: integer
+ *                           minimum: 0
+ *                         - type: string
+ *                           pattern: '^[0-9]+$'
  *               amount:
- *                 type: number
- *                 required: false
- *                 example: 12345
+ *                 description: Total in units of 10^-7 of the selected currency. For example, 10000000 represents 1 USD when using USD.
+ *                 oneOf:
+ *                   - type: integer
+ *                     minimum: 0
+ *                   - type: string
+ *                     pattern: '^[0-9]+$'
+ *               currency:
+ *                 type: string
+ *                 default: usd
  *               redirectUrl:
  *                 type: string
- *                 required: true
- *                 example : http://example.com
+ *                 format: uri
+ *           example:
+ *             amount: "20000000"
+ *             currency: usd
+ *             redirectUrl: https://shop.example.test/complete
+ *             products:
+ *               - name: Wood
+ *                 logo: https://shop.example.test/wood.png
+ *                 amount: "10000000"
+ *                 count: 2
  *
  *     responses:
  *       200:
@@ -48,23 +65,34 @@
  *             schema:
  *               type: object
  *               properties:
+ *                 message:
+ *                   type: string
+ *                   example: Order has been created
  *                 result:
- *                     type: object
- *                     example: {
- *                         id: "43ktrhgkfnfnd33",
- *                         url: "https://pay.wagent.app/43ktrhgkfnfnd33"
- *                      }
+ *                   type: object
+ *                   properties:
+ *                     id:
+ *                       type: string
+ *                       pattern: '^[0-9a-fA-F]{24}$'
+ *                     url:
+ *                       type: string
+ *                       format: uri
  *
  *       400:
- *         description: Both amount and products are not allowed OR Either amount or products is required
+ *         description: Invalid request or API key, or unable to quote the order.
  *         content:
  *           application/json:
  *             schema:
  *                 type: object
  *                 properties:
  *                   message:
- *                     type: string
- *                     example: Both amount and products are not allowed
+ *                     oneOf:
+ *                       - type: string
+ *                       - type: array
+ *                         items:
+ *                           type: object
+ *                   error:
+ *                     type: object
  *
  *       500:
  *         description: Internal server error
@@ -75,5 +103,4 @@
  *                 properties:
  *                   message:
  *                     type: string
- *                     example: Failed to get payment
  */

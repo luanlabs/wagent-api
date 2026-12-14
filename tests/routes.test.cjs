@@ -171,7 +171,7 @@ before(
     admin = await createUser({ isAdmin: true });
     await models.Currency.create([
       { name: 'usd', rate: 1 },
-      { name: 'xlm', rate: 10 },
+      { name: 'xlm', rate: 10, rateSource: 'coingecko-usd' },
     ]);
     const token = await models.Token.create({
       logo: 'https://example.test/xlm.png',

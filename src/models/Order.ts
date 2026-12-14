@@ -7,7 +7,7 @@ export interface IProduct {
   name: string;
   logo?: string;
   count: number;
-  amount: number;
+  amount: string;
 }
 
 export interface IOrder {

@@ -11,5 +11,5 @@ nodemailer.createTransport = () => ({
 
 global.fetch = async (url) => {
   assert.equal(new URL(url).origin, 'https://api.coingecko.com');
-  return Response.json({ usd: { xlm: 10, eur: 0.9 } });
+  return Response.json({ 'usd-coin': { usd: 1, xlm: 10, eur: 0.9 } });
 };

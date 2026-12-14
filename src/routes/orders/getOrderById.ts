@@ -30,7 +30,7 @@ const getOrderByIdHandler: RequestHandler[] = [
           select: 'name logo methods',
         },
       ])
-      .select('-__v')
+      .select('-__v -payoutXdr -payoutHash')
       .exec();
 
     if (!order) {
@@ -39,7 +39,10 @@ const getOrderByIdHandler: RequestHandler[] = [
       });
     }
 
-    const transaction = await Transaction.findOne({ order: order._id }).populate('token').exec();
+    const transaction = await Transaction.findOne({ order: order._id })
+      .select('-paymentVerified')
+      .populate('token')
+      .exec();
 
     if (order.expiredTimestamp < Date.now() && order.status === 'pending') {
       order.status = 'expired';
