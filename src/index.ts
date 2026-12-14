@@ -6,6 +6,7 @@ import app from './app';
 import db from './config/db';
 import envs from './config/envs';
 import log from './config/logger';
+import { prepareUserIndexes } from './models/User';
 import saveCurrencies from './utils/saveCurrencies';
 import checkExpiredTime from './utils/orders/checkExpiredTime';
 
@@ -18,6 +19,7 @@ process.on('unhandledRejection', (reason) => {
 
 const start = async () => {
   await db(DB_URI, DB_NAME);
+  await prepareUserIndexes();
 
   // Background jobs: keep currency rates fresh and expire stale orders.
   saveCurrencies();
@@ -45,7 +47,8 @@ const start = async () => {
   process.on('SIGINT', () => shutdown('SIGINT'));
 };
 
-start().catch((err) => {
+start().catch(async (err) => {
   log.fatal({ err }, 'APP: Failed to start');
   process.exitCode = 1;
+  await mongoose.disconnect();
 });

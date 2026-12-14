@@ -6,6 +6,7 @@ const { mkdtemp, readFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test, before, after, mock } = require('node:test');
+const { hashSync } = require('bcryptjs');
 const mongoose = require('mongoose');
 const nodemailer = require('nodemailer');
 const speakeasy = require('speakeasy');
@@ -19,7 +20,7 @@ const sessions = new Map();
 const mail = [];
 const records = [];
 const expiryTimers = [];
-let dir, mongo, server, baseUrl, app, models, merchant, admin, jwt, log;
+let dir, mongo, server, baseUrl, app, models, merchant, legacyMerchant, admin, jwt, log;
 let bluxUnavailable = false;
 let nextBluxId = 1;
 
@@ -107,6 +108,7 @@ before(
       const path = new URL(url).pathname;
       if (path === '/users') {
         const token = options.headers.Authorization.replace('Bearer ', '');
+        if (token === 'blux-null-response') return Response.json(null, { status: 503 });
         const identity = sessions.get(token);
         return Response.json(identity ? { result: identity } : { error: 'Invalid session' }, {
           status: identity ? 200 : 401,
@@ -129,6 +131,23 @@ before(
 
     mongo = await startMongo();
     await mongoose.connect(mongo.uri, { dbName: 'wagent_test', serverSelectionTimeoutMS: 5000 });
+    const legacyUsers = mongoose.connection.db.collection('users');
+    await legacyUsers.createIndex({ email: 1 }, { unique: true });
+    legacyMerchant = {
+      _id: new mongoose.Types.ObjectId(),
+      name: 'Existing store',
+      address: Keypair.random().publicKey(),
+      email: 'old-store@example.test',
+      password: hashSync('legacy-fixture-password', 4),
+      apiKey: 'old-store-api-key',
+      subscribeToken: 'old-store-subscription',
+      isVerified: true,
+      isSubscribed: true,
+      methods: 1,
+      minimumCancellableStreamDuration: 0,
+    };
+    await legacyUsers.insertOne(legacyMerchant);
+
     app = require('../dist/app').default;
     jwt = require('../dist/utils/jwt');
     log = require('../dist/config/logger').default;
@@ -142,7 +161,12 @@ before(
         (name) => [name, require(`../dist/models/${name}`).default],
       ),
     );
-    await Promise.all(Object.values(models).map((model) => model.init()));
+    const { prepareUserIndexes } = require('../dist/models/User');
+    await Promise.all([
+      ...Object.values(models).map((model) => model.init()),
+      prepareUserIndexes(),
+      prepareUserIndexes(),
+    ]);
     merchant = await createUser();
     admin = await createUser({ isAdmin: true });
     await models.Currency.create([
@@ -272,7 +296,7 @@ test('all body validators reject invalid input without touching persistent state
 
 test('Blux registration and login create a merchant once and reject bad sessions and outages', async () => {
   const address = Keypair.random().publicKey();
-  const owner = nextBluxId++;
+  const owner = 'wagent-blux-test-123';
   wallets.set(address, owner);
   sessions.set('valid-session', {
     public_key: address,
@@ -288,12 +312,31 @@ test('Blux registration and login create a merchant once and reject bad sessions
     body: { bluxToken: 'valid-session' },
   });
   assert.equal(login.result.address, address);
+  assert.equal(jwt.verify(login.result.token), jwt.verify(registration.result.token));
   assert.equal(await models.User.countDocuments({ address }), 1);
   const user = await models.User.findOne({ address });
   assert.equal(user.email, 'blux+user@example.test');
+  assert.equal(user.bluxUserId, owner);
   assert.equal(await models.UserToken.countDocuments({ user: user._id }), 1);
+  await expectResponse('GET', '/users', 200, {
+    headers: { authorization: `Bearer ${login.result.token}` },
+  });
+
+  sessions.set('legacy-session', { public_key: merchant.address });
+  const legacyLogin = await expectResponse('POST', '/users/auth/login', 200, {
+    body: { bluxToken: 'legacy-session' },
+  });
+  assert.equal(jwt.verify(legacyLogin.result.token), String(merchant._id));
+
   await expectResponse('POST', '/users/auth/login', 401, {
     body: { bluxToken: 'invalid-session' },
+  });
+  sessions.set('bad-address-type', { public_key: 123 });
+  await expectResponse('POST', '/users/auth/login', 401, {
+    body: { bluxToken: 'bad-address-type' },
+  });
+  await expectResponse('POST', '/users/auth/login', 503, {
+    body: { bluxToken: 'blux-null-response' },
   });
   sessions.set('bad-wallet', { public_key: 'invalid-address' });
   await expectResponse('POST', '/users/auth/login', 401, { body: { bluxToken: 'bad-wallet' } });
@@ -306,6 +349,86 @@ test('Blux registration and login create a merchant once and reject bad sessions
     await expectResponse('GET', '/users', 503, { headers: bearer(uncached) });
   } finally {
     bluxUnavailable = false;
+  }
+});
+
+test('old database preserves merchant data and supports multiple accounts without email', async () => {
+  const token = await models.Token.findOne({ symbol: 'xlm' });
+  await models.UserToken.create({ user: legacyMerchant._id, token: token._id });
+  const order = await createOrder(legacyMerchant, { status: 'completed' });
+  const transaction = await models.Transaction.create({
+    order: order._id,
+    token: token._id,
+    hash: 'legacy-transaction',
+    submittedAt: Date.now(),
+    method: 'single',
+    payerAddress: Keypair.random().publicKey(),
+    amount: '10',
+    successful: true,
+  });
+  const indexes = (await models.User.listIndexes()).filter((index) => index.key.email === 1);
+  assert.equal(indexes.length, 1);
+  assert.equal(indexes[0].unique, true);
+  assert.equal(indexes[0].sparse, true);
+
+  wallets.set(legacyMerchant.address, 'legacy-linked-to-blux');
+  sessions.set('existing-store-session', { public_key: legacyMerchant.address });
+  const login = await expectResponse('POST', '/users/auth', 200, {
+    body: { bluxToken: 'existing-store-session' },
+  });
+  assert.equal(jwt.verify(login.result.token), String(legacyMerchant._id));
+  const details = await expectResponse('GET', '/users', 200, {
+    headers: { authorization: `Bearer ${login.result.token}` },
+  });
+  assert.equal(details.result.name, legacyMerchant.name);
+  assert.equal(details.result.apiKey, legacyMerchant.apiKey);
+  assert.deepEqual(
+    details.result.tokens.map(({ symbol }) => symbol),
+    ['xlm'],
+  );
+  const history = await expectResponse('GET', '/users/transactions', 200, {
+    headers: { authorization: `Bearer ${login.result.token}` },
+  });
+  assert.deepEqual(
+    history.result.map(({ _id }) => _id),
+    [String(transaction._id)],
+  );
+
+  for (const [bluxToken, authValue] of [
+    ['wallet-only-session', undefined],
+    ['email-already-in-use-session', legacyMerchant.email],
+  ]) {
+    const address = Keypair.random().publicKey();
+    wallets.set(address, bluxToken);
+    sessions.set(bluxToken, { public_key: address, auth_value: authValue });
+    await expectResponse('POST', '/users/auth', 200, { body: { bluxToken } });
+    assert.equal((await models.User.findOne({ address })).email, undefined);
+  }
+  const saved = await models.User.findById(legacyMerchant._id);
+  assert.equal(saved.email, legacyMerchant.email);
+  assert.equal(saved.password, legacyMerchant.password);
+
+  wallets.set(legacyMerchant.address, 'different-project-user');
+  await expectResponse('POST', '/users/auth', 409, {
+    body: { bluxToken: 'existing-store-session' },
+  });
+  assert.equal(
+    (await models.User.findById(legacyMerchant._id)).bluxUserId,
+    'legacy-linked-to-blux',
+  );
+});
+
+test('login reports transient database outages with a 503', async () => {
+  const query = mock.method(models.User, 'findOne', () => {
+    throw new mongoose.mongo.MongoNetworkError('private diagnostic');
+  });
+  try {
+    const response = await expectResponse('POST', '/users/auth', 503, {
+      body: { bluxToken: 'valid-session' },
+    });
+    assert.equal(response.error.message, 'The account database is temporarily unavailable');
+  } finally {
+    query.mock.restore();
   }
 });
 
@@ -717,6 +840,11 @@ test('database errors return 500 without hanging, losing route prefixes or leaki
 });
 
 test('production entry point starts, logs to console and file, serves HTTP and shuts down cleanly', async (t) => {
+  const dbName = 'wagent_startup_test';
+  const users = mongoose.connection.getClient().db(dbName).collection('users');
+  await users.createIndex({ email: 1 }, { unique: true });
+  await users.insertOne({ ...legacyMerchant });
+
   const probe = createServer();
   probe.listen(0, '127.0.0.1');
   await once(probe, 'listening');
@@ -732,7 +860,7 @@ test('production entry point starts, logs to console and file, serves HTTP and s
         ...env,
         PORT: String(port),
         DB_URI: mongo.uri,
-        DB_NAME: 'wagent_startup_test',
+        DB_NAME: dbName,
         LOG_FILE_PATH: logPath,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -774,7 +902,11 @@ test('production entry point starts, logs to console and file, serves HTTP and s
   });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).db, 'connected');
-  const exited = once(child, 'exit');
+  const indexes = (await users.indexes()).filter((index) => index.key.email === 1);
+  assert.equal(indexes.length, 1);
+  assert.equal(indexes[0].sparse, true);
+  assert.equal((await users.findOne({ _id: legacyMerchant._id })).apiKey, legacyMerchant.apiKey);
+  const exited = once(child, 'close');
   child.kill('SIGTERM');
   const [code] = await exited;
   assert.equal(code, 0, stderr);

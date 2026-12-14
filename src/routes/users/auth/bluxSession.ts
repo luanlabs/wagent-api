@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { RequestHandler } from 'express';
+import { connection, mongo } from 'mongoose';
 
+import log from '../../../config/logger';
 import { sign } from '../../../utils/jwt';
 import validatorMiddleware from '../../../middlewares/validatorMiddleware';
 import { BluxVerificationError, verifyBluxSession } from '../../../utils/blux';
@@ -45,6 +47,21 @@ const bluxSessionHandler: RequestHandler[] = [
           error: {
             message: error.message,
           },
+        });
+      }
+
+      if (
+        connection.readyState !== 1 ||
+        error instanceof mongo.MongoNetworkError ||
+        error instanceof mongo.MongoNotConnectedError ||
+        error instanceof mongo.MongoServerSelectionError ||
+        error instanceof mongo.MongoTopologyClosedError ||
+        error instanceof mongo.MongoWriteConcernError
+      ) {
+        log.error({ err: error }, 'AUTH: Could not access the account database');
+        return res.status(503).j({
+          message: 'Login failed',
+          error: { message: 'The account database is temporarily unavailable' },
         });
       }
 

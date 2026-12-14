@@ -77,9 +77,10 @@ tests never use the configured application database or send real emails.
 
 ## Docker
 
-The API and MongoDB 7.0 are defined together in `compose.yaml`. The API waits for
-MongoDB's health check before starting. Both use the external `wagentapi` network,
-which is also shared with the transaction monitor.
+The API and MongoDB are defined together in `compose.yaml`, with MongoDB 7.0 as
+the default for a fresh install. The API waits for MongoDB's health check before
+starting. Both use the external `wagentapi` network, which is also shared with
+the transaction monitor.
 
 Set `LOG_DIRNAME` and `LOG_FILENAME` in `.env` if needed. They default to `./logs`
 and `api.log`.
@@ -111,15 +112,50 @@ Notes:
 - `swagger-jsdoc` reads its annotations from the TypeScript sources at runtime,
   so `src/swagger/**` is included in the runtime image on purpose.
 
-### MongoDB version
+### Deploying the API with an existing database
 
-Compose uses `mongo:7.0`. After changing the image version, run the pull and
-startup commands above to recreate the container.
+Set `NODE_ENV=production` and keep `DB_NAME` pointed at the database with the
+existing accounts. Use the same `JWT_SECRET` to preserve existing signed sessions.
+Set the server's `BLUX_APP_ID` and `BLUX_APP_SECRET` for the same Blux project
+the frontend uses. The configured log directory and any existing log file must
+be writable by the container user (UID `1000`).
 
-If MongoDB 8.0 already initialized the data directory, do not reuse those files
-with 7.0. Community Edition does not support an in-place binary downgrade.
-Restore a compatible MongoDB 7.0 backup into a separate data directory and keep
-the original files. See [MongoDB's downgrade policy](https://www.mongodb.com/docs/v8.0/release-notes/8.0-downgrade/).
+Back up the existing database before the upgrade. Check the running MongoDB
+image and its data mount on the VPS:
+
+```bash
+docker inspect mongo-wagent --format '{{.Config.Image}} {{json .Mounts}}'
+```
+
+If MongoDB is already running on the VPS, run this from the existing API
+Compose project. It rebuilds and replaces only the API container.
+
+```bash
+docker compose up -d --build --no-deps --wait wagent-api
+```
+
+For a new VPS using restored MongoDB files, set `MONGO_IMAGE` to the image
+version that wrote the backup and `MONGO_DATA_DIR` to the existing directory
+containing the restored `/data/db` files. MongoDB Community Edition does not
+support an in-place 8.0 to 7.0 binary downgrade.
+[MongoDB downgrade policy](https://www.mongodb.com/docs/v8.0/release-notes/8.0-downgrade/)
+
+The API checks the user indexes before serving requests. It upgrades the old
+email index so Blux accounts without email can sign in. If older data contains
+two stores with the same Stellar address, resolve which store owns that address
+before deploying. The old version allowed duplicate addresses, and each address
+can identify only one store in the current sign-in flow. To count duplicate
+address groups, replace `YOUR_DB_NAME` with the existing database name:
+
+```bash
+docker exec mongo-wagent mongosh --quiet YOUR_DB_NAME --eval \
+  'db.users.aggregate([{$group:{_id:"$address",count:{$sum:1}}},{$match:{count:{$gt:1}}},{$count:"duplicateAddressGroups"}]).toArray()'
+```
+
+After deployment, sign in with an existing merchant and confirm the store name,
+API key and transaction history match the old account. Existing records are
+linked when the Blux wallet matches the stored Stellar address. An email match
+alone cannot establish ownership of the old store.
 
 ### Existing MongoDB container
 
@@ -143,11 +179,10 @@ mkdir -p ~/storage/mongodb/backup-before-merge
 docker cp -a mongo-wagent:/data/db/. ~/storage/mongodb/backup-before-merge/
 ```
 
-For a database last used by MongoDB 7.0, verify the backup and restore its files
-into `~/storage/mongodb/data` before recreating the container. For 8.0 data, follow
-the version notes above. Keep the backup and old volume until the API connects
-and the expected records are confirmed. If the old container never initialized
-and has no data, no restore is needed.
+Verify the backup and restore it to the directory configured as `MONGO_DATA_DIR`
+with the matching `MONGO_IMAGE`. Keep the backup and old volume until the API
+connects and the expected records are confirmed. If the old container never
+initialized and has no data, skip the restore.
 
 After checking or restoring the data, remove only the old container so Compose
 can recreate it under the combined project:
@@ -199,8 +234,8 @@ Two authentication schemes are used:
 GET /health  ->  { "status": "ok", "db": "connected", "uptime": <seconds> }
 ```
 
-Always returns `200` while the process is responsive; the `db` field reports the
-Mongoose connection state. Used by the Docker `HEALTHCHECK`.
+Returns `200` while the process is responsive. Docker's `HEALTHCHECK` also
+requires the `db` field to report `connected`.
 
 ## Project structure
 

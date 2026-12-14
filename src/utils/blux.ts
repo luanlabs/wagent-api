@@ -1,6 +1,6 @@
 import log from '../config/logger';
 import envs from '../config/envs';
-import { IUser } from '../models/User';
+import type { BluxUserId, IUser } from '../models/User';
 import { validateEmail, validAddress } from './validators';
 
 const BLUX_API_URL = 'https://api.blux.cc';
@@ -18,7 +18,7 @@ type BluxEnvelope<T> = BluxErrorBody & {
 
 type BluxVerifyWalletResult = {
   exists: boolean;
-  user_id?: number;
+  user_id?: BluxUserId;
   auth_method?: string;
   network?: string;
   wallet_type?: 'custodial' | 'external';
@@ -31,7 +31,7 @@ type BluxSessionUser = {
 };
 
 type BluxProjectUser = {
-  id?: number;
+  id?: BluxUserId;
   auth_method?: string;
   auth_value?: string;
   accounts?: Array<{ public_key?: string; network?: string }>;
@@ -39,7 +39,7 @@ type BluxProjectUser = {
 
 export type VerifiedBluxIdentity = {
   address: string;
-  bluxUserId: number;
+  bluxUserId: BluxUserId;
   email?: string;
   authMethod?: string;
 };
@@ -81,7 +81,8 @@ const errorText = (payload: BluxErrorBody, fallback: string) => {
 
 const parseEnvelope = async <T>(response: Response): Promise<BluxEnvelope<T>> => {
   try {
-    return (await response.json()) as BluxEnvelope<T>;
+    const payload: unknown = await response.json();
+    return payload && typeof payload === 'object' ? (payload as BluxEnvelope<T>) : {};
   } catch {
     return {};
   }
@@ -101,7 +102,7 @@ const fetchBlux = async (path: string, init: RequestInit) => {
 };
 
 const emailFromAuthValue = (authValue?: string) => {
-  if (!authValue || !validateEmail(authValue)) {
+  if (typeof authValue !== 'string' || !validateEmail(authValue)) {
     return undefined;
   }
 
@@ -116,8 +117,16 @@ const stellarAddressFromProjectUser = (projectUser?: BluxProjectUser) => {
   return account?.public_key;
 };
 
-const verifyWalletWithBlux = async (address: string, userId?: number) => {
-  const body: { address: string; user_id?: number } = { address };
+const isBluxUserId = (value: unknown): value is BluxUserId => {
+  if (typeof value === 'string') {
+    return value.trim().length > 0;
+  }
+
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+};
+
+const verifyWalletWithBlux = async (address: string, userId?: BluxUserId) => {
+  const body: { address: string; user_id?: BluxUserId } = { address };
 
   if (userId) {
     body.user_id = userId;
@@ -147,8 +156,8 @@ const verifyWalletWithBlux = async (address: string, userId?: number) => {
   return payload.result;
 };
 
-const fetchBluxProjectUser = async (userId: number) => {
-  const response = await fetchBlux(`/server/users/${userId}`, {
+const fetchBluxProjectUser = async (userId: BluxUserId) => {
+  const response = await fetchBlux(`/server/users/${encodeURIComponent(userId)}`, {
     method: 'GET',
     headers: bluxServerHeaders(),
   });
@@ -202,7 +211,8 @@ const fetchBluxSessionUser = async (bluxToken: string) => {
  */
 export const verifyBluxSession = async (bluxToken: string): Promise<VerifiedBluxIdentity> => {
   const sessionUser = await fetchBluxSessionUser(bluxToken);
-  const address = sessionUser?.public_key?.trim();
+  const publicKey = sessionUser?.public_key;
+  const address = typeof publicKey === 'string' ? publicKey.trim() : undefined;
 
   if (!address || !validAddress(address)) {
     throw new BluxVerificationError('Blux did not return a Stellar address');
@@ -210,7 +220,7 @@ export const verifyBluxSession = async (bluxToken: string): Promise<VerifiedBlux
 
   const verified = await verifyWalletWithBlux(address);
 
-  if (!verified?.exists || !verified.user_id) {
+  if (!verified?.exists || !isBluxUserId(verified.user_id)) {
     throw new BluxVerificationError('Blux wallet is not verified');
   }
 
@@ -226,19 +236,17 @@ export const verifyBluxSession = async (bluxToken: string): Promise<VerifiedBlux
   };
 };
 
-const rememberVerifiedWallet = (bluxUserId: number, address: string) => {
-  verifiedUntil.set(`${bluxUserId}:${address}`, Date.now() + WALLET_VERIFY_TTL_MS);
-};
+const walletCacheKey = (userId: BluxUserId, address: string) => JSON.stringify([userId, address]);
 
-const walletStillVerified = (bluxUserId: number, address: string) => {
-  const until = verifiedUntil.get(`${bluxUserId}:${address}`);
+const walletStillVerified = (key: string) => {
+  const until = verifiedUntil.get(key);
 
   if (!until) {
     return false;
   }
 
   if (until <= Date.now()) {
-    verifiedUntil.delete(`${bluxUserId}:${address}`);
+    verifiedUntil.delete(key);
     return false;
   }
 
@@ -255,7 +263,7 @@ export const assertBluxProjectWallet = async (user: IUser) => {
     throw new BluxVerificationError('Sign in with Blux to continue');
   }
 
-  if (walletStillVerified(user.bluxUserId, user.address)) {
+  if (walletStillVerified(walletCacheKey(user.bluxUserId, user.address))) {
     return;
   }
 
@@ -287,5 +295,8 @@ export const assertBluxProjectWallet = async (user: IUser) => {
     throw new BluxVerificationError('Only Stellar wallets can use Wagent');
   }
 
-  rememberVerifiedWallet(user.bluxUserId, user.address);
+  verifiedUntil.set(
+    walletCacheKey(user.bluxUserId, user.address),
+    Date.now() + WALLET_VERIFY_TTL_MS,
+  );
 };

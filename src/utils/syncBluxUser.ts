@@ -1,3 +1,5 @@
+import { Error as MongooseError } from 'mongoose';
+
 import User, { IUser } from '../models/User';
 import randomString from './randomString';
 import createDefaultUserTokens from './createDefaultUserTokens';
@@ -63,6 +65,11 @@ const applyIdentity = async (user: IUser, identity: VerifiedBluxIdentity) => {
     throw new BluxUserConflictError('This Stellar address is already linked to another account');
   }
 
+  // Keep a concurrent login from replacing a different account link.
+  user.$where = {
+    bluxUserId: { $in: [null, identity.bluxUserId] },
+    address: { $in: [user.address, identity.address] },
+  };
   user.bluxUserId = identity.bluxUserId;
   user.address = identity.address;
   user.isVerified = true;
@@ -71,7 +78,19 @@ const applyIdentity = async (user: IUser, identity: VerifiedBluxIdentity) => {
     user.email = identity.email;
   }
 
-  await saveUser(user);
+  try {
+    await saveUser(user);
+  } catch (error) {
+    const field = duplicateField(error);
+    if (
+      error instanceof MongooseError.DocumentNotFoundError ||
+      field === 'address' ||
+      field === 'bluxUserId'
+    ) {
+      throw new BluxUserConflictError('The account link changed. Please sign in again.');
+    }
+    throw error;
+  }
 };
 
 export const syncBluxUser = async (
