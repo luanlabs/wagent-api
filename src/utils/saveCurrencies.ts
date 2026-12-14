@@ -2,6 +2,7 @@ import timeout from './timeout';
 import log from '../config/logger';
 import Currency from '../models/Currency';
 import getCurrencyRates from './getCurrencyRates';
+import { CURRENCY_RATE_SOURCE } from '../constants/api';
 
 // ~2.16 minutes between refreshes (kept from the original implementation).
 const REFRESH_INTERVAL_MS = 1296000 / 10;
@@ -11,6 +12,7 @@ const saveCurrency = async (currency: string, rate: number) => {
 
   if (existingCurrency) {
     existingCurrency.rate = rate;
+    existingCurrency.rateSource = CURRENCY_RATE_SOURCE;
 
     await existingCurrency.save();
 
@@ -20,6 +22,7 @@ const saveCurrency = async (currency: string, rate: number) => {
   const newCurrency = new Currency({
     name: currency,
     rate,
+    rateSource: CURRENCY_RATE_SOURCE,
   });
 
   await newCurrency.save();
