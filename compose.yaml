@@ -17,7 +17,7 @@ services:
     networks:
       - wagentapi
     ports:
-      - '127.0.0.1:3004:5000'
+      - '127.0.0.1:3004:3000'
 
   mongo-wagent:
     image: ${MONGO_IMAGE:-mongo:7.0}
