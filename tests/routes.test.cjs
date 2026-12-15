@@ -459,17 +459,17 @@ test('Blux registration and login create a merchant once and reject bad sessions
   const newWalletAddress = Keypair.random().publicKey();
   const newWalletOwner = 'new-wallet-store';
 
-  wallets.set(newCustodialAddress, newWalletOwner);
+  wallets.set(newCustodialAddress, 'generated-wallet-owner');
   wallets.set(newWalletAddress, newWalletOwner);
-  externalWallets.add(newWalletAddress);
-  projectUsers.set(newWalletOwner, { id: newWalletOwner, wallet: newWalletAddress });
+  walletsWithoutType.add(newWalletAddress);
   sessions.set('first-wallet-login', {
+    id: newWalletOwner,
     public_key: newCustodialAddress,
     auth_method: 'wallet',
   });
 
   const newWalletLogin = await expectResponse('POST', '/users/auth', 200, {
-    body: { bluxToken: 'first-wallet-login' },
+    body: { bluxToken: 'first-wallet-login', connectedWalletAddress: newWalletAddress },
   });
 
   const newWalletStore = await models.User.findById(jwt.verify(newWalletLogin.result.token));
@@ -477,6 +477,16 @@ test('Blux registration and login create a merchant once and reject bad sessions
   assert.equal(newWalletLogin.result.address, newWalletAddress);
   assert.equal(newWalletStore.address, newWalletAddress);
   assert.equal(newWalletStore.bluxUserId, newWalletOwner);
+
+  const newWalletProfile = await expectResponse('GET', '/users', 200, {
+    headers: { authorization: `Bearer ${newWalletLogin.result.token}` },
+  });
+
+  assert.equal(newWalletProfile.result.address, newWalletAddress);
+
+  await expectResponse('POST', '/users/auth', 401, {
+    body: { bluxToken: 'first-wallet-login', connectedWalletAddress: otherAddress },
+  });
 
   sessions.set('legacy-session', { public_key: merchant.address });
   const legacyLogin = await expectResponse('POST', '/users/auth/login', 200, {

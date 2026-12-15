@@ -25,6 +25,7 @@ type BluxVerifyWalletResult = {
 };
 
 type BluxSessionUser = {
+  id?: BluxUserId;
   auth_method?: string;
   auth_value?: string;
   public_key?: string;
@@ -213,22 +214,32 @@ export const verifyBluxSession = async (
   const sessionUser = await fetchBluxSessionUser(bluxToken);
   const publicKey = sessionUser?.public_key;
   const address = typeof publicKey === 'string' ? publicKey.trim() : undefined;
+  const sessionId = sessionUser?.id;
+  const directWalletLogin = sessionUser?.auth_method === 'wallet' && isBluxUserId(sessionId);
+  let verified: BluxVerifyWalletResult | undefined;
+  let bluxUserId: BluxUserId;
 
-  if (!address || !validAddress(address)) {
-    throw new BluxVerificationError('Blux did not return a Stellar address');
+  if (directWalletLogin) {
+    bluxUserId = sessionId;
+  } else {
+    if (!address || !validAddress(address)) {
+      throw new BluxVerificationError('Blux did not return a Stellar address');
+    }
+
+    verified = await verifyWalletWithBlux(address);
+
+    if (!verified?.exists || !isBluxUserId(verified.user_id)) {
+      throw new BluxVerificationError('Blux wallet is not verified');
+    }
+
+    if (verified.network && verified.network !== 'stellar') {
+      throw new BluxVerificationError('Only Stellar wallets can sign in to Wagent');
+    }
+
+    bluxUserId = verified.user_id;
   }
 
-  const verified = await verifyWalletWithBlux(address);
-
-  if (!verified?.exists || !isBluxUserId(verified.user_id)) {
-    throw new BluxVerificationError('Blux wallet is not verified');
-  }
-
-  if (verified.network && verified.network !== 'stellar') {
-    throw new BluxVerificationError('Only Stellar wallets can sign in to Wagent');
-  }
-
-  const authMethod = sessionUser?.auth_method || verified.auth_method;
+  const authMethod = sessionUser?.auth_method || verified?.auth_method;
   let loginAddress = address;
 
   if (authMethod === 'wallet') {
@@ -239,10 +250,10 @@ export const verifyBluxSession = async (
       connectedWalletAddress === undefined &&
       (typeof connectedAddress !== 'string' || !validAddress(connectedAddress))
     ) {
-      if (verified.wallet_type === 'external') {
+      if (verified?.wallet_type === 'external') {
         connectedAddress = address;
       } else {
-        projectUser = await fetchBluxProjectUser(verified.user_id);
+        projectUser = await fetchBluxProjectUser(bluxUserId);
 
         if (projectUser?.wallet && validAddress(projectUser.wallet)) {
           connectedAddress = projectUser.wallet;
@@ -257,27 +268,31 @@ export const verifyBluxSession = async (
     }
 
     const external =
-      connectedAddress === address
+      connectedAddress === address && verified
         ? verified
-        : await verifyWalletWithBlux(connectedAddress, verified.user_id);
+        : await verifyWalletWithBlux(connectedAddress, bluxUserId);
 
     if (
       !external?.exists ||
-      external.user_id !== verified.user_id ||
+      !isBluxUserId(external.user_id) ||
+      String(external.user_id) !== String(bluxUserId) ||
       (external.network && external.network !== 'stellar')
     ) {
       throw new BluxVerificationError('The connected Stellar wallet is not verified');
     }
 
-    if (external.wallet_type !== 'external') {
+    if (
+      external.wallet_type !== 'external' &&
+      !(external.wallet_type === undefined && directWalletLogin && connectedAddress !== address)
+    ) {
       if (external.wallet_type === undefined) {
-        projectUser ??= await fetchBluxProjectUser(verified.user_id);
+        projectUser ??= await fetchBluxProjectUser(bluxUserId);
       }
 
       if (
         external.wallet_type !== undefined ||
         !isBluxUserId(projectUser?.id) ||
-        String(projectUser.id) !== String(verified.user_id) ||
+        String(projectUser.id) !== String(bluxUserId) ||
         projectUser.wallet !== connectedAddress
       ) {
         throw new BluxVerificationError('The connected Stellar wallet is not verified');
@@ -285,11 +300,16 @@ export const verifyBluxSession = async (
     }
 
     loginAddress = connectedAddress;
+    bluxUserId = external.user_id;
+  }
+
+  if (!loginAddress) {
+    throw new BluxVerificationError('Blux did not return a Stellar address');
   }
 
   return {
     address: loginAddress,
-    bluxUserId: verified.user_id,
+    bluxUserId,
     email: emailFromAuthValue(sessionUser?.auth_value),
     authMethod,
   };
