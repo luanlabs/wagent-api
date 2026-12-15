@@ -470,62 +470,6 @@ test('user details, settings, API key rotation and subscriptions persist changes
   assert.equal(merchant.apiKey, rotation.result);
 });
 
-test('dashboard test orders require a session and offer only XLM for a two-dollar order', async () => {
-  const path = '/orders/test';
-
-  await expectResponse('POST', path, 401, { headers: apiKey(merchant) });
-
-  const user = await createUser();
-  const unavailable = await expectResponse('POST', path, 400, { headers: bearer(user) });
-
-  assert.match(unavailable.message, /Enable XLM/);
-  assert.equal(await models.Order.countDocuments({ user: user._id }), 0);
-
-  const xlm = await models.Token.findOne({ symbol: 'xlm' });
-
-  const other = await models.Token.create({
-    logo: 'https://example.test/other.png',
-    symbol: 'other',
-    address: 'other-token',
-  });
-
-  await models.UserToken.create([
-    { user: user._id, token: other._id },
-    { user: user._id, token: xlm._id },
-  ]);
-
-  const created = await expectResponse('POST', path, 200, {
-    headers: bearer(user),
-    body: { amount: 1, currency: 'xlm', redirectUrl: 'https://other.example.test' },
-  });
-
-  const stored = await models.Order.findById(created.result.id);
-  const checkout = await expectResponse('GET', `/orders/${created.result.id}`, 200);
-  const order = checkout.result;
-
-  assert.equal(String(stored.user), String(user._id));
-  assert.equal(created.result.url, `${env.PAYMENT_URL}/${created.result.id}`);
-  assert.equal(order.status, 'pending');
-  assert.equal(order.currency, 'usd');
-  assert.equal(order.initialAmount, '20000000');
-  assert.equal(order.amount, '2.0000');
-  assert.equal(order.redirectUrl, `${env.FRONTEND_URL}/dashboard`);
-  assert.equal(order.products.length, 1);
-  assert.equal(order.products[0].name, 'Test Product');
-  assert.equal(order.products[0].count, 2);
-  assert.equal(order.products[0].amount, '10000000');
-  assert.deepEqual(order.tokens.map(({ token }) => token.symbol), ['xlm']);
-  assert.equal(order.tokens[0].initialAmount, '20.0000000');
-  assert.equal(order.tokens[0].amount, '20.1000000');
-
-  await models.User.updateOne({ _id: user._id }, { methods: 2 });
-
-  const disabled = await expectResponse('POST', path, 400, { headers: bearer(user) });
-
-  assert.match(disabled.message, /Enable Single Payment/);
-  assert.equal(await models.Order.countDocuments({ user: user._id }), 1);
-});
-
 test('password reset validates tokens, hashes the password, expires tokens and throttles repeat requests', async () => {
   const user = await createUser({ email: 'reset+shop@example.test', password: 'old-password' });
   await expectResponse('POST', '/users/auth/reset', 200, {

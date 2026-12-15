@@ -1,13 +1,20 @@
 import { z } from 'zod';
 import { RequestHandler } from 'express';
 
+import envs from '../../config/envs';
 import { IUser } from '../../models/User';
 import { uint } from '../../utils/zodValidators';
-import saveOrder from '../../utils/orders/saveOrder';
+import Order, { IOrder } from '../../models/Order';
+import getUserTokens from '../../utils/getUserTokens';
+import { FIFTEEN_MINUTES } from '../../constants/dates';
 import apiKeyMiddleware from '../../middlewares/apiKeyMiddleware';
 import checkCurrencyExists from '../../utils/checkCurrencyExists';
 import convertCurrencyToUsd from '../../utils/convertCurrencyToUsd';
 import validatorMiddleware from '../../middlewares/validatorMiddleware';
+import createNewMemo from '../../utils/createNewMemo';
+import Token from '../../models/Token';
+import convertUsdToToken from '../../utils/convertUsdToToken';
+import OrderToken from '../../models/OrderToken';
 
 const bodySchema = z.object({
   products: z
@@ -39,9 +46,16 @@ const createOrderHandler: RequestHandler[] = [
   apiKeyMiddleware,
   validatorMiddleware({ body: bodySchema }),
   async (req, res) => {
+    const { PAYMENT_URL } = envs();
     const { amount, products, currency, redirectUrl }: z.output<typeof bodySchema> = req.body;
     const initialAmount = String(amount);
-    const selectedCurrency = currency ? currency.toLowerCase() : 'usd';
+
+    let selectedCurrency = 'usd';
+
+    if (currency) {
+      selectedCurrency = currency.toLowerCase();
+    }
+
     const existingCurrency = await checkCurrencyExists(selectedCurrency);
 
     if (!existingCurrency) {
@@ -54,13 +68,75 @@ const createOrderHandler: RequestHandler[] = [
       });
     }
 
-    return saveOrder(res, {
+    const number = convertCurrencyToUsd(initialAmount, existingCurrency.rate);
+
+    const user = req.user as IUser;
+
+    const tokens = await getUserTokens(user._id);
+
+    if (!tokens.length) {
+      return res.status(400).j({
+        message: 'No token has been added for the user',
+      });
+    }
+
+    const orderObj: IOrder = {
       initialAmount,
-      amount: convertCurrencyToUsd(initialAmount, existingCurrency.rate),
+      amount: number,
       redirectUrl,
-      user: (req.user as IUser)._id,
+      user: user._id,
+      status: 'pending',
+      isTransfer: false,
       currency: selectedCurrency,
-      products,
+      expiredTimestamp: Date.now() + FIFTEEN_MINUTES,
+      memo: '',
+    };
+
+    if (products) {
+      orderObj.products = products;
+    }
+
+    const order = new Order(orderObj);
+
+    const memo = createNewMemo(order._id.toString());
+
+    order.memo = memo;
+
+    const orderTokens = [];
+
+    for (let i = 0; i < tokens.length; i++) {
+      const token = await Token.findOne({ _id: tokens[i] });
+      if (token) {
+        const amounts = await convertUsdToToken(token.symbol, number);
+
+        if (!amounts) {
+          return res.status(400).j({
+            message: 'Exchange rate is unavailable for a selected token',
+          });
+        }
+
+        const newOrderToken = new OrderToken({
+          order: order._id.toString(),
+          token: token._id.toString(),
+          ...amounts,
+        });
+
+        orderTokens.push(newOrderToken);
+      }
+    }
+
+    for (const orderToken of orderTokens) {
+      await orderToken.save();
+    }
+
+    await order.save();
+
+    return res.status(200).j({
+      message: 'Order has been created',
+      result: {
+        id: order._id,
+        url: `${PAYMENT_URL}/${order._id}`,
+      },
     });
   },
 ];
