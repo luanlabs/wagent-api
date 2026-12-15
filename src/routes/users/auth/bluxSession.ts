@@ -10,6 +10,7 @@ import { BluxUserConflictError, syncBluxUser } from '../../../utils/syncBluxUser
 
 const sessionBody = z.object({
   bluxToken: z.string().trim().min(1, 'Blux session is required'),
+  connectedWalletAddress: z.string().trim().max(56).optional(),
 });
 
 const bluxSessionHandler: RequestHandler[] = [
@@ -17,10 +18,10 @@ const bluxSessionHandler: RequestHandler[] = [
     body: sessionBody,
   }),
   async (req, res) => {
-    const { bluxToken } = req.body as z.infer<typeof sessionBody>;
+    const { bluxToken, connectedWalletAddress } = req.body as z.infer<typeof sessionBody>;
 
     try {
-      const identity = await verifyBluxSession(bluxToken);
+      const identity = await verifyBluxSession(bluxToken, connectedWalletAddress);
       const { user } = await syncBluxUser(identity);
       const token = sign(String(user._id));
 

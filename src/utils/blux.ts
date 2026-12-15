@@ -32,6 +32,7 @@ type BluxSessionUser = {
 
 type BluxProjectUser = {
   id?: BluxUserId;
+  wallet?: string;
   auth_method?: string;
   auth_value?: string;
   accounts?: Array<{ public_key?: string; network?: string }>;
@@ -205,7 +206,10 @@ const fetchBluxSessionUser = async (bluxToken: string) => {
   return payload.result;
 };
 
-export const verifyBluxSession = async (bluxToken: string): Promise<VerifiedBluxIdentity> => {
+export const verifyBluxSession = async (
+  bluxToken: string,
+  connectedWalletAddress?: string,
+): Promise<VerifiedBluxIdentity> => {
   const sessionUser = await fetchBluxSessionUser(bluxToken);
   const publicKey = sessionUser?.public_key;
   const address = typeof publicKey === 'string' ? publicKey.trim() : undefined;
@@ -228,15 +232,23 @@ export const verifyBluxSession = async (bluxToken: string): Promise<VerifiedBlux
   let loginAddress = address;
 
   if (authMethod === 'wallet') {
-    let connectedAddress = sessionUser?.auth_value;
+    let connectedAddress = connectedWalletAddress ?? sessionUser?.auth_value;
+    let projectUser: BluxProjectUser | undefined;
 
-    if (typeof connectedAddress !== 'string' || !validAddress(connectedAddress)) {
+    if (
+      connectedWalletAddress === undefined &&
+      (typeof connectedAddress !== 'string' || !validAddress(connectedAddress))
+    ) {
       if (verified.wallet_type === 'external') {
         connectedAddress = address;
       } else {
-        const projectUser = await fetchBluxProjectUser(verified.user_id);
+        projectUser = await fetchBluxProjectUser(verified.user_id);
 
-        connectedAddress = projectUser?.auth_method === 'wallet' ? projectUser.auth_value : undefined;
+        if (projectUser?.wallet && validAddress(projectUser.wallet)) {
+          connectedAddress = projectUser.wallet;
+        } else {
+          connectedAddress = projectUser?.auth_method === 'wallet' ? projectUser.auth_value : undefined;
+        }
       }
     }
 
@@ -252,10 +264,24 @@ export const verifyBluxSession = async (bluxToken: string): Promise<VerifiedBlux
     if (
       !external?.exists ||
       external.user_id !== verified.user_id ||
-      external.wallet_type !== 'external' ||
       (external.network && external.network !== 'stellar')
     ) {
       throw new BluxVerificationError('The connected Stellar wallet is not verified');
+    }
+
+    if (external.wallet_type !== 'external') {
+      if (external.wallet_type === undefined) {
+        projectUser ??= await fetchBluxProjectUser(verified.user_id);
+      }
+
+      if (
+        external.wallet_type !== undefined ||
+        !isBluxUserId(projectUser?.id) ||
+        String(projectUser.id) !== String(verified.user_id) ||
+        projectUser.wallet !== connectedAddress
+      ) {
+        throw new BluxVerificationError('The connected Stellar wallet is not verified');
+      }
     }
 
     loginAddress = connectedAddress;
@@ -305,7 +331,7 @@ export const assertBluxProjectWallet = async (user: IUser) => {
   if (!verified?.exists) {
     const projectUser = await fetchBluxProjectUser(user.bluxUserId);
 
-    if (projectUser?.auth_method === 'wallet') {
+    if (projectUser?.auth_method === 'wallet' || projectUser?.wallet === user.address) {
       throw new BluxVerificationError('This Blux login is no longer valid');
     }
 

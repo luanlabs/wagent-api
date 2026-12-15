@@ -23,6 +23,7 @@ const expiryTimers = [];
 let dir, mongo, server, baseUrl, app, models, merchant, legacyMerchant, admin, jwt, log;
 let bluxUnavailable = false;
 const externalWallets = new Set();
+const walletsWithoutType = new Set();
 const projectUsers = new Map();
 let nextBluxId = 1;
 
@@ -125,7 +126,11 @@ before(
             exists: !!owner && (!user_id || user_id === owner),
             user_id: owner,
             network: 'stellar',
-            wallet_type: externalWallets.has(address) ? 'external' : 'custodial',
+            wallet_type: walletsWithoutType.has(address)
+              ? undefined
+              : externalWallets.has(address)
+                ? 'external'
+                : 'custodial',
           },
         });
       }
@@ -391,11 +396,87 @@ test('Blux registration and login create a merchant once and reject bad sessions
 
   assert.equal(walletWithoutAuthValue.result.address, connectedAddress);
 
+  projectUsers.set(owner, {
+    auth_method: 'wallet',
+    accounts: [{ network: 'stellar', public_key: address }],
+  });
+
+  const walletWithClientAddress = await expectResponse('POST', '/users/auth/login', 200, {
+    body: { bluxToken: 'wallet-without-auth-value', connectedWalletAddress: connectedAddress },
+  });
+
+  assert.equal(walletWithClientAddress.result.address, connectedAddress);
+
+  projectUsers.set(owner, {
+    id: owner,
+    wallet: connectedAddress,
+    accounts: [{ network: 'stellar', public_key: address }],
+  });
+  walletsWithoutType.add(connectedAddress);
+
+  const walletFromProject = await expectResponse('POST', '/users/auth/login', 200, {
+    body: { bluxToken: 'wallet-without-auth-value' },
+  });
+
+  assert.equal(walletFromProject.result.address, connectedAddress);
+
+  const walletConfirmedByProject = await expectResponse('POST', '/users/auth/login', 200, {
+    body: { bluxToken: 'wallet-without-auth-value', connectedWalletAddress: connectedAddress },
+  });
+
+  assert.equal(walletConfirmedByProject.result.address, connectedAddress);
+  walletsWithoutType.delete(connectedAddress);
+
+  const previousAddress = Keypair.random().publicKey();
+
+  wallets.set(previousAddress, owner);
+  externalWallets.add(previousAddress);
+  sessions.set('wallet-with-stale-address', {
+    public_key: address,
+    auth_method: 'wallet',
+    auth_value: previousAddress,
+  });
+
+  const walletWithStaleAddress = await expectResponse('POST', '/users/auth/login', 200, {
+    body: { bluxToken: 'wallet-with-stale-address', connectedWalletAddress: connectedAddress },
+  });
+
+  assert.equal(walletWithStaleAddress.result.address, connectedAddress);
+
+  for (const candidate of [address, otherAddress, 'invalid-address']) {
+    await expectResponse('POST', '/users/auth/login', 401, {
+      body: { bluxToken: 'wallet-without-auth-value', connectedWalletAddress: candidate },
+    });
+  }
+
   const nonWalletLogin = await expectResponse('POST', '/users/auth/login', 200, {
-    body: { bluxToken: 'valid-session' },
+    body: { bluxToken: 'valid-session', connectedWalletAddress: connectedAddress },
   });
 
   assert.equal(nonWalletLogin.result.address, address);
+
+  const newCustodialAddress = Keypair.random().publicKey();
+  const newWalletAddress = Keypair.random().publicKey();
+  const newWalletOwner = 'new-wallet-store';
+
+  wallets.set(newCustodialAddress, newWalletOwner);
+  wallets.set(newWalletAddress, newWalletOwner);
+  externalWallets.add(newWalletAddress);
+  projectUsers.set(newWalletOwner, { id: newWalletOwner, wallet: newWalletAddress });
+  sessions.set('first-wallet-login', {
+    public_key: newCustodialAddress,
+    auth_method: 'wallet',
+  });
+
+  const newWalletLogin = await expectResponse('POST', '/users/auth', 200, {
+    body: { bluxToken: 'first-wallet-login' },
+  });
+
+  const newWalletStore = await models.User.findById(jwt.verify(newWalletLogin.result.token));
+
+  assert.equal(newWalletLogin.result.address, newWalletAddress);
+  assert.equal(newWalletStore.address, newWalletAddress);
+  assert.equal(newWalletStore.bluxUserId, newWalletOwner);
 
   sessions.set('legacy-session', { public_key: merchant.address });
   const legacyLogin = await expectResponse('POST', '/users/auth/login', 200, {
