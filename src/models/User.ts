@@ -14,7 +14,7 @@ export interface IUser extends Document {
   logo?: string;
   email?: string;
   apiKey: string;
-  /** Stellar G address assigned by Blux. Merchants do not choose it. */
+  /** Verified Stellar withdrawal address. */
   address: string;
   /** Blux project user id. Authenticated requests are checked against this id. */
   bluxUserId?: BluxUserId;

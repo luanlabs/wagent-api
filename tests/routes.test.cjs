@@ -22,6 +22,8 @@ const records = [];
 const expiryTimers = [];
 let dir, mongo, server, baseUrl, app, models, merchant, legacyMerchant, admin, jwt, log;
 let bluxUnavailable = false;
+const externalWallets = new Set();
+const projectUsers = new Map();
 let nextBluxId = 1;
 
 async function request(method, path, { body, raw, headers = {} } = {}) {
@@ -123,8 +125,14 @@ before(
             exists: !!owner && (!user_id || user_id === owner),
             user_id: owner,
             network: 'stellar',
+            wallet_type: externalWallets.has(address) ? 'external' : 'custodial',
           },
         });
+      }
+      if (path.startsWith('/server/users/')) {
+        const user = projectUsers.get(decodeURIComponent(path.split('/').at(-1)));
+
+        return user ? Response.json({ result: user }) : Response.json({}, { status: 404 });
       }
       return Response.json({ error: 'Not found' }, { status: 404 });
     });
@@ -321,6 +329,73 @@ test('Blux registration and login create a merchant once and reject bad sessions
   await expectResponse('GET', '/users', 200, {
     headers: { authorization: `Bearer ${login.result.token}` },
   });
+
+  const connectedAddress = Keypair.random().publicKey();
+
+  wallets.set(connectedAddress, owner);
+  externalWallets.add(connectedAddress);
+  sessions.set('external-wallet-session', {
+    public_key: address,
+    auth_method: 'wallet',
+    auth_value: connectedAddress,
+  });
+
+  const walletLogin = await expectResponse('POST', '/users/auth/login', 200, {
+    body: { bluxToken: 'external-wallet-session' },
+  });
+
+  assert.equal(walletLogin.result.address, connectedAddress);
+  assert.equal(jwt.verify(walletLogin.result.token), String(user._id));
+  assert.equal((await models.User.findById(user._id)).address, connectedAddress);
+
+  projectUsers.set(owner, {
+    auth_method: 'wallet',
+    auth_value: connectedAddress,
+    accounts: [{ network: 'stellar', public_key: address }],
+  });
+  wallets.delete(connectedAddress);
+
+  await expectResponse('GET', '/users', 401, {
+    headers: { authorization: `Bearer ${walletLogin.result.token}` },
+  });
+
+  assert.equal((await models.User.findById(user._id)).address, connectedAddress);
+
+  wallets.set(connectedAddress, owner);
+
+  const walletProfile = await expectResponse('GET', '/users', 200, {
+    headers: { authorization: `Bearer ${walletLogin.result.token}` },
+  });
+
+  assert.equal(walletProfile.result.address, connectedAddress);
+
+  const otherAddress = Keypair.random().publicKey();
+
+  wallets.set(otherAddress, 'other-blux-user');
+  externalWallets.add(otherAddress);
+  sessions.set('wrong-owner-wallet-session', {
+    public_key: address,
+    auth_method: 'wallet',
+    auth_value: otherAddress,
+  });
+
+  await expectResponse('POST', '/users/auth/login', 401, {
+    body: { bluxToken: 'wrong-owner-wallet-session' },
+  });
+
+  sessions.set('wallet-without-auth-value', { public_key: address, auth_method: 'wallet' });
+
+  const walletWithoutAuthValue = await expectResponse('POST', '/users/auth/login', 200, {
+    body: { bluxToken: 'wallet-without-auth-value' },
+  });
+
+  assert.equal(walletWithoutAuthValue.result.address, connectedAddress);
+
+  const nonWalletLogin = await expectResponse('POST', '/users/auth/login', 200, {
+    body: { bluxToken: 'valid-session' },
+  });
+
+  assert.equal(nonWalletLogin.result.address, address);
 
   sessions.set('legacy-session', { public_key: merchant.address });
   const legacyLogin = await expectResponse('POST', '/users/auth/login', 200, {

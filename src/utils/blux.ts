@@ -205,10 +205,6 @@ const fetchBluxSessionUser = async (bluxToken: string) => {
   return payload.result;
 };
 
-/**
- * Proves the Blux session JWT is a real login for this project and returns
- * the G address Blux assigned. The address is never taken from the client.
- */
 export const verifyBluxSession = async (bluxToken: string): Promise<VerifiedBluxIdentity> => {
   const sessionUser = await fetchBluxSessionUser(bluxToken);
   const publicKey = sessionUser?.public_key;
@@ -228,11 +224,48 @@ export const verifyBluxSession = async (bluxToken: string): Promise<VerifiedBlux
     throw new BluxVerificationError('Only Stellar wallets can sign in to Wagent');
   }
 
+  const authMethod = sessionUser?.auth_method || verified.auth_method;
+  let loginAddress = address;
+
+  if (authMethod === 'wallet') {
+    let connectedAddress = sessionUser?.auth_value;
+
+    if (typeof connectedAddress !== 'string' || !validAddress(connectedAddress)) {
+      if (verified.wallet_type === 'external') {
+        connectedAddress = address;
+      } else {
+        const projectUser = await fetchBluxProjectUser(verified.user_id);
+
+        connectedAddress = projectUser?.auth_method === 'wallet' ? projectUser.auth_value : undefined;
+      }
+    }
+
+    if (typeof connectedAddress !== 'string' || !validAddress(connectedAddress)) {
+      throw new BluxVerificationError('Blux did not return a connected Stellar wallet');
+    }
+
+    const external =
+      connectedAddress === address
+        ? verified
+        : await verifyWalletWithBlux(connectedAddress, verified.user_id);
+
+    if (
+      !external?.exists ||
+      external.user_id !== verified.user_id ||
+      external.wallet_type !== 'external' ||
+      (external.network && external.network !== 'stellar')
+    ) {
+      throw new BluxVerificationError('The connected Stellar wallet is not verified');
+    }
+
+    loginAddress = connectedAddress;
+  }
+
   return {
-    address,
+    address: loginAddress,
     bluxUserId: verified.user_id,
     email: emailFromAuthValue(sessionUser?.auth_value),
-    authMethod: sessionUser?.auth_method || verified.auth_method,
+    authMethod,
   };
 };
 
@@ -271,6 +304,11 @@ export const assertBluxProjectWallet = async (user: IUser) => {
 
   if (!verified?.exists) {
     const projectUser = await fetchBluxProjectUser(user.bluxUserId);
+
+    if (projectUser?.auth_method === 'wallet') {
+      throw new BluxVerificationError('This Blux login is no longer valid');
+    }
+
     const nextAddress = stellarAddressFromProjectUser(projectUser);
 
     if (nextAddress && nextAddress !== user.address) {
